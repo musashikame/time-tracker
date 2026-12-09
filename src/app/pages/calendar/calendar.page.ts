@@ -6,12 +6,26 @@ import { SyncStatusComponent } from '../../shared/sync-status.component';
 import { toDateKey } from '../../services/timer.service';
 import { TimeEntry } from '../../models/time-entry.model';
 
+const WEEKLY_TARGET_HOURS = 40;
+
 interface DayCell {
   date: Date;
   key: string;
   inMonth: boolean;
   isToday: boolean;
   hours: number;
+  hourColor: string;
+  dots: string[];
+}
+
+interface WeekRow {
+  kw: number;
+  days: DayCell[];
+  hours: number;
+  isCurrent: boolean;
+  inMonth: boolean;
+  barPct: number;
+  over: boolean;
 }
 
 @Component({
@@ -27,32 +41,76 @@ interface DayCell {
 
       <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:1rem;">
         <button class="btn" (click)="prevMonth()">‹ Prev</button>
-        <h2>{{ monthLabel() }}</h2>
+        <div style="display:flex; align-items:baseline; gap:12px;">
+          <h2>{{ monthLabel() }}</h2>
+          <span class="muted" style="font-size:13px;">
+            Month total <b style="color:var(--text); font-weight:600;">{{ monthHours().toFixed(1) }}h</b>
+          </span>
+        </div>
         <button class="btn" (click)="nextMonth()">Next ›</button>
       </div>
 
       <div class="card">
-        <div style="display:grid; grid-template-columns:repeat(7, 1fr); gap:4px; margin-bottom:6px;">
+        <div style="display:grid; grid-template-columns:repeat(7, minmax(0, 1fr)) 124px; gap:6px; margin-bottom:8px;">
           @for (d of weekdayLabels; track d) {
             <div class="muted" style="text-align:center; font-size:12px;">{{ d }}</div>
           }
+          <div class="muted" style="text-align:right; font-size:12px; padding-left:10px;">Week total</div>
         </div>
-        <div style="display:grid; grid-template-columns:repeat(7, 1fr); gap:4px;">
-          @for (cell of days(); track cell.key) {
-            <button
-              type="button"
-              (click)="selectDay(cell.key)"
-              style="border:none; border-radius:6px; padding:8px 4px; min-height:56px; cursor:pointer; text-align:left;"
-              [style.background]="cell.key === selectedKey() ? '#F4E1E7' : 'transparent'"
-              [style.opacity]="cell.inMonth ? 1 : 0.35"
+
+        @for (week of weeks(); track week.kw + '-' + week.days[0].key) {
+          <div
+            style="display:grid; grid-template-columns:repeat(7, minmax(0, 1fr)) 124px; gap:6px; margin-bottom:6px;"
+            [style.opacity]="week.inMonth ? 1 : 0.35"
+          >
+            @for (cell of week.days; track cell.key) {
+              <button
+                type="button"
+                (click)="selectDay(cell.key)"
+                style="border:none; border-radius:8px; padding:8px 6px; min-height:64px; cursor:pointer; text-align:left;"
+                [style.background]="cell.key === selectedKey() ? 'var(--accent-tint)' : 'transparent'"
+                [style.opacity]="cell.inMonth ? 1 : 0.35"
+              >
+                <div [style.font-weight]="cell.isToday ? 700 : 400">{{ cell.date.getDate() }}</div>
+                @if (cell.hours > 0) {
+                  <div style="font-size:12px; font-weight:600; margin-top:2px;" [style.color]="cell.hourColor">
+                    {{ cell.hours.toFixed(1) }}h
+                  </div>
+                  <div style="display:flex; gap:3px; margin-top:4px;">
+                    @for (dot of cell.dots; track $index) {
+                      <span
+                        style="width:5px; height:5px; border-radius:50%; display:inline-block;"
+                        [style.background]="dot"
+                      ></span>
+                    }
+                  </div>
+                }
+              </button>
+            }
+
+            <div
+              style="display:flex; flex-direction:column; justify-content:center; gap:6px; padding-left:10px; border-left:1px solid var(--border);"
             >
-              <div [style.font-weight]="cell.isToday ? 700 : 400">{{ cell.date.getDate() }}</div>
-              @if (cell.hours > 0) {
-                <div style="font-size:12px; color:#A01441; font-weight:600;">{{ cell.hours.toFixed(1) }}h</div>
-              }
-            </button>
-          }
-        </div>
+              <div style="display:flex; justify-content:flex-end; align-items:baseline; gap:6px;">
+                <span class="muted" style="font-size:11px;">KW {{ week.kw }}</span>
+                <span
+                  style="font-size:15px; font-variant-numeric:tabular-nums;"
+                  [style.font-weight]="week.isCurrent ? 700 : 400"
+                  [style.color]="week.isCurrent ? '#A01441' : 'var(--text)'"
+                  >{{ week.hours.toFixed(1) }}h</span
+                >
+              </div>
+              <div style="height:4px; border-radius:2px; background:var(--border); overflow:hidden;">
+                <div
+                  style="height:100%; border-radius:2px;"
+                  [style.width.%]="week.barPct"
+                  [style.background]="week.over ? '#6F6F6F' : '#A01441'"
+                ></div>
+              </div>
+              <div class="muted" style="font-size:11px; text-align:right;">{{ targetLabel(week) }}</div>
+            </div>
+          </div>
+        }
       </div>
 
       @if (selectedKey(); as key) {
@@ -155,16 +213,40 @@ export class CalendarPageComponent implements OnInit {
       const date = new Date(gridStart);
       date.setDate(gridStart.getDate() + i);
       const key = toDateKey(date);
+      const { hourColor, dots } = this.projectColorsFor(key);
       cells.push({
         date,
         key,
         inMonth: date.getMonth() === month.getMonth(),
         isToday: key === todayKey,
         hours: this.hoursFor(key),
+        hourColor,
+        dots,
       });
     }
     return cells;
   });
+
+  weeks = computed<WeekRow[]>(() => {
+    const days = this.days();
+    const rows: WeekRow[] = [];
+    for (let i = 0; i < days.length; i += 7) {
+      const week = days.slice(i, i + 7);
+      const hours = week.reduce((sum, d) => sum + d.hours, 0);
+      rows.push({
+        kw: isoWeek(week[0].date),
+        days: week,
+        hours,
+        isCurrent: week.some((d) => d.isToday),
+        inMonth: week.some((d) => d.inMonth),
+        barPct: Math.min(100, (hours / WEEKLY_TARGET_HOURS) * 100),
+        over: hours > WEEKLY_TARGET_HOURS,
+      });
+    }
+    return rows;
+  });
+
+  monthHours = computed(() => this.days().filter((d) => d.inMonth).reduce((sum, d) => sum + d.hours, 0));
 
   selectedEntries = computed<TimeEntry[]>(() => {
     const key = this.selectedKey();
@@ -191,6 +273,12 @@ export class CalendarPageComponent implements OnInit {
     return this.viewMonth().toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
   }
 
+  targetLabel(week: WeekRow): string {
+    return week.over
+      ? `+${(week.hours - WEEKLY_TARGET_HOURS).toFixed(1)}h over ${WEEKLY_TARGET_HOURS}h`
+      : `${Math.round((week.hours / WEEKLY_TARGET_HOURS) * 100)}% of ${WEEKLY_TARGET_HOURS}h`;
+  }
+
   prevMonth(): void {
     const m = this.viewMonth();
     this.viewMonth.set(new Date(m.getFullYear(), m.getMonth() - 1, 1));
@@ -210,6 +298,28 @@ export class CalendarPageComponent implements OnInit {
       .entriesForDate(key)
       .reduce((sum, e) => sum + e.durationMinutes, 0);
     return minutes / 60;
+  }
+
+  /** Dominant project color (most minutes) for the hours label, plus up to 4 project dots. */
+  private projectColorsFor(key: string): { hourColor: string; dots: string[] } {
+    const minutesByProject = new Map<string, number>();
+    for (const e of this.store.entriesForDate(key)) {
+      minutesByProject.set(e.projectId, (minutesByProject.get(e.projectId) ?? 0) + e.durationMinutes);
+    }
+    let hourColor = 'var(--text-muted)';
+    let best = 0;
+    const dots: string[] = [];
+    for (const [pid, min] of minutesByProject) {
+      const color = this.store.projects().find((p) => p.id === pid)?.color;
+      if (color) {
+        dots.push(color);
+      }
+      if (min > best) {
+        best = min;
+        hourColor = color ?? 'var(--text-muted)';
+      }
+    }
+    return { hourColor, dots: dots.slice(0, 4) };
   }
 
   updateEntry(id: string, changes: Partial<TimeEntry>): void {
@@ -257,4 +367,11 @@ export class CalendarPageComponent implements OnInit {
 
 function startOfMonth(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), 1);
+}
+
+function isoWeek(d: Date): number {
+  const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  t.setUTCDate(t.getUTCDate() + 4 - (t.getUTCDay() || 7));
+  const yearStart = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
+  return Math.ceil(((t.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
 }
